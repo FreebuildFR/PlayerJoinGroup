@@ -10,8 +10,10 @@ import fr.freebuild.playerjoingroup.spigot.listener.PlayerJoinListener;
 
 import fr.freebuild.playerjoingroup.spigot.listener.SocketConnectedListener;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.io.File;
 import java.io.IOException;
 import java.net.Socket;
 
@@ -55,7 +57,7 @@ public class PlayerJoinGroup extends JavaPlugin {
             this.enableMessageManager();
         } else {
             this.logger.warning("This server is not hook to BungeeCord. The group feature will not work. And each new connection will be handle locally.");
-            this.logger.warning("If the server is already hooked to BungeeCord, enable it into your spigot.yml as well.");
+            this.logger.warning("If the server is already hooked to BungeeCord, enable it into your spigot.yml (or config/paper-global.yml since Paper 26.4) as well.");
         }
     }
 
@@ -66,7 +68,13 @@ public class PlayerJoinGroup extends JavaPlugin {
     }
 
     private boolean checkIfBungee() {
-        return getServer().spigot().getConfig().getBoolean("settings.bungeecord");
+        try {
+            return getServer().spigot().getConfig().getBoolean("settings.bungeecord");
+        } catch (NoSuchMethodError error) {
+            // Paper 26.4 removed spigot.yml and its API, the setting is now in paper-global.yml
+            File paperConfig = new File("config", "paper-global.yml");
+            return YamlConfiguration.loadConfiguration(paperConfig).getBoolean("proxies.bungee-cord.enabled");
+        }
     }
 
     public FireworkBuilder getFireworkBuilder() {
