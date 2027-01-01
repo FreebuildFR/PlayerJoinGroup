@@ -10,13 +10,16 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.net.Socket;
 import java.net.SocketException;
-import java.util.LinkedList;
 import java.util.NoSuchElementException;
 import java.util.Queue;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ConnectionToServer implements Connection {
+    private static final int MAX_MESSAGE_SIZE = 10 * 1024 * 1024; // 10 MB
+    private static final int MAX_PENDING_MESSAGES = 500;
+
     private RetryPolicy retryPolicy;
     private Thread producer;
     private Thread consumer;
@@ -40,7 +43,7 @@ public class ConnectionToServer implements Connection {
 
         this.isConnected = new AtomicBoolean(false);
 
-        this.messages = new LinkedList<>();
+        this.messages = new ArrayBlockingQueue<>(MAX_PENDING_MESSAGES);
         this.messageConsumer = messageConsumer;
 
         this.threadsStartedLatch = new CountDownLatch(2);
@@ -126,15 +129,19 @@ public class ConnectionToServer implements Connection {
         while (!Thread.currentThread().isInterrupted() && isConnected.get()) {
             try {
                 int length = dataInputStream.readInt();
+                if (length < 0 || length > MAX_MESSAGE_SIZE)
+                    throw new IOException("Invalid message length: " + length);
+
                 if (length > 0) {
                     byte[] msg = new byte[length];
-                    dataInputStream.read(msg, 0, msg.length);
+                    dataInputStream.readFully(msg);
 
                     this.logger.debug("Message received");
 
                     synchronized (messages) {
                         this.logger.debug("Queuing message");
-                        messages.add(msg);
+                        if (!messages.offer(msg))
+                            this.logger.warning("Too many pending messages from the proxy server, ignoring the last one.");
                         this.logger.debug("Notifying consumer");
                         messages.notifyAll();
                         this.logger.debug("Consumer notified");

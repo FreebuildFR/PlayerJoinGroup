@@ -14,13 +14,16 @@ import java.io.IOException;
 import java.net.Socket;
 import java.net.SocketException;
 import java.util.Arrays;
-import java.util.LinkedList;
 import java.util.NoSuchElementException;
 import java.util.Queue;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ConnectionToClient implements Connection {
+
+    private static final int MAX_MESSAGE_SIZE = 10 * 1024 * 1024; // 10 MB
+    private static final int MAX_PENDING_MESSAGES = 500;
 
     private final PlayerJoinGroup plugin;
     private Socket socket;
@@ -54,7 +57,7 @@ public class ConnectionToClient implements Connection {
 
         this.isConnected = new AtomicBoolean(false);
 
-        this.messages = new LinkedList<>();
+        this.messages = new ArrayBlockingQueue<>(MAX_PENDING_MESSAGES);
 
         this.name = this.socket.getInetAddress().getHostAddress(); // Temporary name
 
@@ -119,15 +122,19 @@ public class ConnectionToClient implements Connection {
         while (!Thread.currentThread().isInterrupted() && this.isConnected.get()) {
             try {
                 int length = this.dataInputStream.readInt();
+                if (length < 0 || length > MAX_MESSAGE_SIZE)
+                    throw new IOException("Invalid message length: " + length);
+
                 if (length > 0) {
                     byte[] msg = new byte[length];
-                    dataInputStream.read(msg, 0, length);
+                    this.dataInputStream.readFully(msg);
 
                     this.logger.debug("Message received from " + this.name);
 
                     synchronized (this.messages) {
                         this.logger.debug("Message queued from " + this.name);
-                        this.messages.add(msg);
+                        if (!this.messages.offer(msg))
+                            this.logger.warning("Too many pending messages from " + this.name + ", ignoring the last one.");
                         this.logger.debug("Notifying consumer for message from " + this.name);
                         this.messages.notifyAll();
                         this.logger.debug("Notified consumer for message from " + this.name);
@@ -168,6 +175,9 @@ public class ConnectionToClient implements Connection {
                     msg = messages.remove();
                     this.logger.debug("(Consumer) Message received from " + this.name);
                 } catch (NoSuchElementException emptyQueue) {
+                    if (!this.isConnected.get()) // Closed in the meantime, nobody will notify anymore
+                        break;
+
                     try {
                         this.logger.debug("Waiting for message from " + this.name);
                         this.messages.wait();
@@ -204,12 +214,20 @@ public class ConnectionToClient implements Connection {
     public void close() throws IOException {
         this.isConnected.set(false);
 
+        // Wake up the consumer thread so it can stop
+        synchronized (this.messages) {
+            this.messages.notifyAll();
+        }
+
         // Close the producer thread
-        this.dataInputStream.close();
-        this.dataOutputStream.close();
-        this.socket.close();
-        this.producer.cancel();
-        this.consumer.cancel();
+        try {
+            this.dataInputStream.close();
+            this.dataOutputStream.close();
+            this.socket.close();
+        } finally {
+            this.producer.cancel();
+            this.consumer.cancel();
+        }
     }
 
     @Override
